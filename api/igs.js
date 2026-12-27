@@ -11,34 +11,61 @@ export default async function handler(req, res) {
     return res.status(405).json({ ok: false, message: "Method harus POST." });
   }
 
-  const input = (req.body?.input || "").trim().replace(/^@/, "");
-  if (!input) {
+  const cleanUsername = (req.body?.input || "").trim().replace(/^@/, "");
+  if (!cleanUsername) {
     return res.status(400).json({ ok: false, message: "Username Instagram wajib diisi." });
   }
 
+  const token = process.env.APIFY_TOKEN;
+  const actorId = (process.env.APIFY_IG_ACTOR_ID || "shu8hvrXbJbY3Eb9W").trim();
+
+  if (!token) {
+    return res.status(500).json({
+      ok: false,
+      message: "APIFY_TOKEN belum diatur di Environment Variables Vercel."
+    });
+  }
+
   try {
-    // Contoh: ambil data publik IG (bisa terkena blokir/rate-limit atau butuh header/endpoint/API scraper tertentu)
-    const response = await fetch(`https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(input)}`, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "X-IG-App-ID": "936619743392459"
-      }
+    const endpoint = `https://api.apify.com/v2/acts/${encodeURIComponent(actorId)}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}`;
+
+    const apifyRes = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        usernames: [cleanUsername],
+        directUrls: [`https://www.instagram.com/${cleanUsername}/`],
+        resultsType: "details",
+        resultsLimit: 1
+      })
     });
 
-    if (!response.ok) {
-      return res.status(response.status).json({
+    const rawText = await apifyRes.text();
+    let items;
+    try {
+      items = JSON.parse(rawText);
+    } catch {
+      return res.status(502).json({
         ok: false,
-        message: `Gagal mengambil data IG (HTTP ${response.status}). Instagram mungkin membatasi akses langsung dari server.`
+        message: `Respons Apify bukan JSON valid (HTTP ${apifyRes.status}).`,
+        detail: rawText.slice(0, 300)
       });
     }
 
-    const json = await response.json();
-    const user = json?.data?.user;
+    if (!apifyRes.ok) {
+      return res.status(apifyRes.status).json({
+        ok: false,
+        message: `Gagal menjalankan Actor Apify (HTTP ${apifyRes.status}).`,
+        detail: items?.error?.message || items
+      });
+    }
 
-    if (!user) {
+    const item = Array.isArray(items) ? items[0] : null;
+    if (!item || item.error) {
       return res.status(404).json({
         ok: false,
-        message: `Profil @${input} tidak ditemukan.`
+        message: item?.errorDescription || `Data profil @${cleanUsername} tidak ditemukan di hasil Apify.`,
+        detail: item || null
       });
     }
 
@@ -46,30 +73,23 @@ export default async function handler(req, res) {
       ok: true,
       tool: "igs",
       profile: {
-        username: user.username || input,
-        name: user.full_name || input,
-        isPrivate: Boolean(user.is_private),
-        isVerified: Boolean(user.is_verified),
-        bio: user.biography || "-",
-        website: user.external_url || "-",
-        posts: user.edge_owner_to_timeline_media?.count ?? "-",
-        followers: user.edge_followed_by?.count ?? "-",
-        following: user.edge_follow?.count ?? "-",
-        profilePic: user.profile_pic_url_hd || user.profile_pic_url || ""
+        username: item.username || item.ownerUsername || cleanUsername,
+        name: item.fullName || item.name || item.ownerFullName || cleanUsername,
+        isPrivate: Boolean(item.private ?? item.isPrivate ?? false),
+        isVerified: Boolean(item.verified ?? item.isVerified ?? false),
+        bio: item.biography || item.bio || "-",
+        website: item.externalUrl || item.website || item.url || "-",
+        posts: item.postsCount ?? item.mediaCount ?? "-",
+        followers: item.followersCount ?? item.followedByCount ?? "-",
+        following: item.followsCount ?? item.followingCount ?? "-",
+        profilePic: item.profilePicUrlHD || item.profilePicUrl || item.avatarUrl || ""
       }
     });
   } catch (err) {
     return res.status(500).json({
       ok: false,
-      message: "Gagal mengambil data profil IG.",
+      message: "Gagal mengambil data profil IG melalui Apify.",
       detail: err.message
     });
   }
 }
-```[cite: 17]
-
-### Catatan Penting Saat Scraping di Vercel
-* Akses langsung dari IP server cloud (seperti Vercel) ke Instagram/TikTok sering kali terkena blokir atau butuh *scraper* / *parser* / *proxy* pihak ketiga yang memang sudah kamu siapkan.
-* Setelah kamu *commit* perubahan `package.json` dan `api/igs.js` ke GitHub (`ubay12469-coder/dapxtools-api`), Vercel akan otomatis *redeploy*—dan karena APK sudah mengarah ke `[https://dapxtools-api.vercel.app](https://dapxtools-api.vercel.app)`, kamu tidak perlu *build* ulang APK hanya untuk perubahan backend[cite: 16, 17].
-
-Apakah kamu sudah punya kode *scraper* khusus (atau library/endpoint tertentu) untuk `igs.js` dan *endpoint* lainnya (`igstory.js`, `ttstory.js`, `ttdl.js`) yang mau kita rapikan sekalian?
