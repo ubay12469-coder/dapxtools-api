@@ -17,16 +17,27 @@ export default async function handler(req, res) {
   }
 
   try {
-    // Isi bagian ini dengan logika scraper / sumber data TikTok downloader milikmu
+    const apiRes = await fetch("https://www.tikwm.com/api/", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ url, hd: "1" }).toString()
+    });
+    const json = await apiRes.json();
+    const d = json?.data;
+
+    if (!d || (!d.play && !d.hdplay)) {
+      return res.status(404).json({ ok: false, message: json?.msg || "Video tidak ditemukan." });
+    }
+
     return res.status(200).json({
       ok: true,
       tool: "ttdl",
-      title: "",
-      author: "",
-      cover: "",
-      videoUrl: "",
-      hdVideoUrl: "",
-      musicUrl: ""
+      title: d.title || "",
+      author: d.author?.unique_id || d.author?.nickname || "",
+      cover: d.cover || "",
+      videoUrl: d.play || d.hdplay || "",
+      hdVideoUrl: d.hdplay || d.play || "",
+      musicUrl: d.music || ""
     });
   } catch (err) {
     return res.status(500).json({
