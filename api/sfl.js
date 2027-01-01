@@ -50,35 +50,64 @@ export default async function handler(req, res) {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9,id;q=0.8"
+        "Accept-Language": "en-US,en;q=0.9,id;q=0.8",
+        Referer: "https://sfl.gl/"
       }
     });
 
     const html = await response.text();
     const finalUrl = response.url || parsedUrl.toString();
 
-    // Cek meta refresh atau pola URL tujuan umum jika belum langsung redirect ke domain lain
+    let finalHost = "";
+    try {
+      finalHost = new URL(finalUrl).hostname;
+    } catch {
+      finalHost = "";
+    }
+
     const metaRefreshMatch = html.match(/url=(https?:\/\/[^"'\s>]+)/i);
-    const windowLocMatch = html.match(/(?:window\.location(?:\.href)?|location\.href)\s*=\s*["'](https?:\/\/[^"'\s"']+)["']/i);
-    const extractedUrl =
-      (finalUrl && !/(^|\.)sfl\.gl$/i.test(new URL(finalUrl).hostname) ? finalUrl : "") ||
+    const windowLocMatch = html.match(
+      /(?:window\.location(?:\.href)?|location\.href|location\.replace\()\s*=?\s*["']?(https?:\/\/[^"'\s"')]+)["']?/i
+    );
+
+    const candidateUrl =
+      (finalHost && !/(^|\.)sfl\.gl$/i.test(finalHost) ? finalUrl : "") ||
       (metaRefreshMatch ? metaRefreshMatch[1] : "") ||
       (windowLocMatch ? windowLocMatch[1] : "");
 
-    if (extractedUrl) {
+    if (candidateUrl) {
       return res.status(200).json({
         ok: true,
         tool: "sfl",
         sourceUrl: parsedUrl.toString(),
-        destinationUrl: extractedUrl
+        destinationUrl: candidateUrl
       });
+    }
+
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const pageTitle = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim().slice(0, 120) : "";
+
+    const hasCaptcha = /captcha|turnstile|recaptcha|hcaptcha|challenge/i.test(html);
+    const hasTimer = /countdown|timer|seconds|detik|wait/i.test(html);
+
+    let reason = "Link tujuan tidak ditemukan di respons awal.";
+    if (hasCaptcha && hasTimer) {
+      reason = "Halaman dilindungi timer dan CAPTCHA/challenge.";
+    } else if (hasCaptcha) {
+      reason = "Halaman kemungkinan dilindungi CAPTCHA/challenge.";
+    } else if (hasTimer) {
+      reason = "Halaman kemungkinan menggunakan timer/JavaScript sebelum redirect.";
+    } else {
+      reason = "Halaman kemungkinan memproses link lewat JavaScript di browser.";
     }
 
     return res.status(422).json({
       ok: false,
       tool: "sfl",
-      message: "Link tujuan sfl.gl tidak ditemukan secara langsung (kemungkinan dilindungi captcha/timer/JS).",
+      message: `Gagal bypass otomatis: ${reason}`,
+      sourceUrl: parsedUrl.toString(),
       finalUrl,
+      title: pageTitle || undefined,
       status: response.status
     });
   } catch (err) {
